@@ -76,55 +76,64 @@ export function generateGrnTemplateBuffer(): Buffer {
 
   const itemRows = [
     [
-      "barcode",
-      "sku",
-      "product_name",
-      "category",
+      "PRODUCTTYPE",
+      "Item Code",
+      "Item Name",
+      "HSN code",
+      "UPC_EAN Code",
+      "Main Distributor",
+      "Cost",
+      "Selling",
+      "M.R.P",
+      "Total Stock",
+      "GST Tax Description",
       "unit",
       "quantity_received",
       "quantity_accepted",
       "quantity_rejected",
-      "purchase_rate",
-      "mrp",
-      "selling_price",
-      "gst_percentage",
       "batch_number",
       "expiry_date",
       "remarks",
     ],
     [
-      "8901000000011",
-      "SPM-FV-001",
-      "Fresh Organic Tomatoes",
-      "Fruits and Vegetables",
-      "500 g",
+      "SOAP",
+      "15993",
+      "SURF EXCEL BAR 400G",
+      "3401",
+      "8901030845123",
+      "VARSHA AGENCIES",
+      62.97,
+      67.0,
+      68.0,
+      50,
+      "GST 18%",
+      "400 g",
       50,
       48,
       2,
-      26.0,
-      45.0,
-      34.0,
-      0,
-      "BATCH-TOM-01",
-      "2026-12-20",
+      "BATCH-SURF-01",
+      "2027-06-30",
       "SAMPLE ROW - 2 damaged in transit",
     ],
   ];
 
   const wsItems = XLSX.utils.aoa_to_sheet(itemRows);
   wsItems["!cols"] = [
+    { wch: 18 },
+    { wch: 12 },
+    { wch: 30 },
+    { wch: 12 },
     { wch: 16 },
-    { wch: 14 },
-    { wch: 28 },
-    { wch: 22 },
+    { wch: 24 },
+    { wch: 12 },
+    { wch: 12 },
+    { wch: 12 },
+    { wch: 12 },
+    { wch: 20 },
     { wch: 10 },
     { wch: 18 },
     { wch: 18 },
     { wch: 18 },
-    { wch: 14 },
-    { wch: 10 },
-    { wch: 14 },
-    { wch: 14 },
     { wch: 16 },
     { wch: 14 },
     { wch: 32 },
@@ -154,6 +163,19 @@ function toNum(val: unknown): number {
   if (val === null || val === undefined || val === "") return NaN;
   const n = Number(val);
   return Number.isFinite(n) ? n : NaN;
+}
+
+function parseGstDescription(val: unknown): number {
+  if (val === null || val === undefined || val === "") return 0;
+  if (typeof val === "number" && Number.isFinite(val)) return val;
+  const str = String(val).trim();
+  const match = str.match(/(\d+(?:\.\d+)?)\s*%/);
+  if (match) {
+    const n = Number(match[1]);
+    return Number.isFinite(n) ? Math.min(100, Math.max(0, n)) : 0;
+  }
+  const num = Number(str);
+  return Number.isFinite(num) ? Math.min(100, Math.max(0, num)) : 0;
 }
 
 export function parseAndValidateGrnExcel(buffer: Buffer): GrnExcelParseResult {
@@ -241,22 +263,26 @@ export function parseAndValidateGrnExcel(buffer: Buffer): GrnExcelParseResult {
     const rowNumber = idx + 2;
     const errors: string[] = [];
 
-    const barcode = String(row.barcode || "").trim();
-    const sku = String(row.sku || "").trim();
-    const product_name = String(row.product_name || "").trim();
-    const category = String(row.category || "").trim();
-    const unit = String(row.unit || "").trim();
+    const barcode = String(row.barcode ?? row["UPC_EAN Code"] ?? "").trim();
+    const sku = String(row.sku ?? row["Item Code"] ?? "").trim();
+    const product_name = String(row.product_name ?? row["Item Name"] ?? "").trim();
+    const category = String(row.category ?? row["PRODUCTTYPE"] ?? "").trim();
+    const unit = String(row.unit || "1 pc").trim();
     const batch_number = String(row.batch_number || "").trim();
     const remarks = String(row.remarks || "").trim();
 
     const quantity_received = toNum(row.quantity_received);
     const quantity_accepted = toNum(row.quantity_accepted);
     const quantity_rejected = toNum(row.quantity_rejected);
-    const purchase_rate = toNum(row.purchase_rate);
-    const mrp = toNum(row.mrp);
-    const selling_price = toNum(row.selling_price);
+    const purchase_rate = toNum(row.purchase_rate ?? row["Cost"]);
+    const mrp = toNum(row.mrp ?? row["M.R.P"]);
+    const selling_price = toNum(row.selling_price ?? row["Selling"] ?? row.selling);
     const gst_percentage =
-      row.gst_percentage === "" ? 0 : toNum(row.gst_percentage);
+      row.gst_percentage !== undefined && row.gst_percentage !== ""
+        ? toNum(row.gst_percentage)
+        : row["GST Tax Description"] !== undefined && row["GST Tax Description"] !== ""
+          ? parseGstDescription(row["GST Tax Description"])
+          : 0;
 
     let expiry_date: string | null = null;
     if (row.expiry_date !== "" && row.expiry_date !== null && row.expiry_date !== undefined) {
@@ -347,4 +373,169 @@ export function parseAndValidateGrnExcel(buffer: Buffer): GrnExcelParseResult {
     validRows,
     invalidRows,
   };
+}
+
+export interface ParsedGoFrugalProductRow {
+  rowNumber: number;
+  productType: string;
+  itemCode: string;
+  itemName: string;
+  hsnCode: string | null;
+  barcode: string | null;
+  mainDistributor: string | null;
+  cost: number;
+  sellingPrice: number;
+  mrp: number;
+  totalStock: number;
+  gstPercentage: number;
+}
+
+export interface GoFrugalProductImportResult {
+  rows: ParsedGoFrugalProductRow[];
+  skippedRows: number;
+  errors: string[];
+}
+
+export function parseGoFrugalProductListExcel(
+  buffer: Buffer
+): GoFrugalProductImportResult {
+  let wb: XLSX.WorkBook;
+  try {
+    wb = XLSX.read(buffer, { type: "buffer" });
+  } catch {
+    return {
+      rows: [],
+      skippedRows: 0,
+      errors: ["Invalid or corrupted Excel (.xls / .xlsx) file."],
+    };
+  }
+
+  const sheetName = wb.SheetNames.includes("Sheet 1")
+    ? "Sheet 1"
+    : wb.SheetNames[0];
+  if (!sheetName) {
+    return { rows: [], skippedRows: 0, errors: ["Workbook contains no sheets."] };
+  }
+
+  const ws = wb.Sheets[sheetName];
+  const aoa = XLSX.utils.sheet_to_json<unknown[]>(ws, { header: 1, defval: "" });
+
+  // Locate header row containing "Item Code" and "Item Name"
+  let headerRowIdx = -1;
+  for (let i = 0; i < Math.min(aoa.length, 20); i++) {
+    const row = aoa[i].map((c) => String(c ?? "").trim().toLowerCase());
+    if (row.includes("item code") && row.includes("item name")) {
+      headerRowIdx = i;
+      break;
+    }
+  }
+
+  if (headerRowIdx === -1) {
+    return {
+      rows: [],
+      skippedRows: 0,
+      errors: [
+        'Could not find GoFrugal header row containing "Item Code" and "Item Name".',
+      ],
+    };
+  }
+
+  const headers = aoa[headerRowIdx].map((c) => String(c ?? "").trim());
+  const colIdx = (names: string[]) => {
+    const lower = headers.map((h) => h.toLowerCase());
+    for (const n of names) {
+      const idx = lower.indexOf(n.toLowerCase());
+      if (idx !== -1) return idx;
+    }
+    return -1;
+  };
+
+  const idxType = colIdx(["PRODUCTTYPE", "category"]);
+  const idxCode = colIdx(["Item Code", "sku"]);
+  const idxName = colIdx(["Item Name", "product_name"]);
+  const idxHsn = colIdx(["HSN code", "hsn_code"]);
+  const idxBarcode = colIdx(["UPC_EAN Code", "barcode"]);
+  const idxDist = colIdx(["Main Distributor", "main_distributor"]);
+  const idxCost = colIdx(["Cost", "purchase_rate"]);
+  const idxSelling = colIdx(["Selling", "selling_price"]);
+  const idxMrp = colIdx(["M.R.P", "mrp"]);
+  const idxStock = colIdx(["Total Stock", "total_stock"]);
+  const idxGst = colIdx(["GST Tax Description", "gst_percentage"]);
+
+  const seenSkus = new Set<string>();
+  const seenBarcodes = new Set<string>();
+  const rows: ParsedGoFrugalProductRow[] = [];
+  let skippedRows = 0;
+
+  for (let r = headerRowIdx + 1; r < aoa.length; r++) {
+    const row = aoa[r];
+    if (!row || row.length === 0) {
+      skippedRows++;
+      continue;
+    }
+
+    const itemCode = idxCode >= 0 ? String(row[idxCode] ?? "").trim() : "";
+    const itemName = idxName >= 0 ? String(row[idxName] ?? "").trim() : "";
+    if (!itemCode || !itemName) {
+      // Skips summary/blank rows like Row 5 (-7,680.19 Total Stock)
+      skippedRows++;
+      continue;
+    }
+
+    if (seenSkus.has(itemCode)) {
+      skippedRows++;
+      continue;
+    }
+    seenSkus.add(itemCode);
+
+    const productTypeRaw = idxType >= 0 ? String(row[idxType] ?? "").trim() : "";
+    const productType = productTypeRaw || "General";
+
+    const hsnRaw = idxHsn >= 0 ? String(row[idxHsn] ?? "").trim() : "";
+    const hsnCode = hsnRaw || null;
+
+    let barcodeRaw = idxBarcode >= 0 ? String(row[idxBarcode] ?? "").trim() : "";
+    if (barcodeRaw && seenBarcodes.has(barcodeRaw)) {
+      barcodeRaw = "";
+    } else if (barcodeRaw) {
+      seenBarcodes.add(barcodeRaw);
+    }
+
+    const distRaw = idxDist >= 0 ? String(row[idxDist] ?? "").trim() : "";
+    const mainDistributor = distRaw && distRaw.toUpperCase() !== "NA" ? distRaw : null;
+
+    const parseMoney = (idx: number) => {
+      if (idx < 0) return 0;
+      const raw = row[idx];
+      const n = Number(String(raw ?? "").replace(/,/g, "").trim());
+      return Number.isFinite(n) && n >= 0 ? Math.round(n * 100) / 100 : 0;
+    };
+
+    const cost = parseMoney(idxCost);
+    const sellingPrice = parseMoney(idxSelling);
+    const mrpRaw = parseMoney(idxMrp);
+    const mrp = mrpRaw > 0 ? mrpRaw : sellingPrice;
+
+    const rawStock = idxStock >= 0 ? Number(String(row[idxStock] ?? "0").replace(/,/g, "").trim()) : 0;
+    const totalStock = Number.isFinite(rawStock) ? Math.max(0, Math.round(rawStock)) : 0;
+
+    const gstPercentage = idxGst >= 0 ? parseGstDescription(row[idxGst]) : 0;
+
+    rows.push({
+      rowNumber: r + 1,
+      productType,
+      itemCode,
+      itemName,
+      hsnCode,
+      barcode: barcodeRaw || null,
+      mainDistributor,
+      cost,
+      sellingPrice,
+      mrp,
+      totalStock,
+      gstPercentage,
+    });
+  }
+
+  return { rows, skippedRows, errors: [] };
 }

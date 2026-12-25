@@ -1,8 +1,8 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { Plus, ImagePlus, Search, CheckCircle2, AlertCircle } from "lucide-react";
+import { Plus, ImagePlus, Search, CheckCircle2, AlertCircle, FileSpreadsheet } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -16,6 +16,8 @@ export default function StaffProductsPage() {
   const [search, setSearch] = useState("");
   const [showForm, setShowForm] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const excelInputRef = useRef<HTMLInputElement | null>(null);
   const [msg, setMsg] = useState<{ type: "success" | "error"; text: string } | null>(null);
 
   const [form, setForm] = useState({
@@ -93,6 +95,36 @@ export default function StaffProductsPage() {
     }
   }
 
+  async function handleBulkExcelUpload(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setMsg(null);
+    setImporting(true);
+    try {
+      const fd = new FormData();
+      fd.append("file", file);
+      const res = await fetch("/api/products/import", {
+        method: "POST",
+        body: fd,
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setMsg({ type: "error", text: data.error || "Excel import failed" });
+        return;
+      }
+      setMsg({
+        type: "success",
+        text: data.message || `Imported ${data.productsUpserted} products.`,
+      });
+      await loadAll(search);
+    } catch {
+      setMsg({ type: "error", text: "Failed to upload Excel file." });
+    } finally {
+      setImporting(false);
+      if (excelInputRef.current) excelInputRef.current.value = "";
+    }
+  }
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
@@ -104,7 +136,23 @@ export default function StaffProductsPage() {
             Create and maintain products, barcodes, SKUs, and pricing.
           </p>
         </div>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
+          <input
+            ref={excelInputRef}
+            type="file"
+            accept=".xls,.xlsx"
+            onChange={handleBulkExcelUpload}
+            className="hidden"
+          />
+          <Button
+            type="button"
+            variant="outline"
+            disabled={importing}
+            onClick={() => excelInputRef.current?.click()}
+          >
+            <FileSpreadsheet className="h-4 w-4 text-[#16A34A]" />
+            <span>{importing ? "Importing Excel..." : "Import Excel Products"}</span>
+          </Button>
           <Link href="/staff/products/upload">
             <Button variant="outline">
               <ImagePlus className="h-4 w-4 text-[#16A34A]" />
